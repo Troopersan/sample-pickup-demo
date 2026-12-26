@@ -1,0 +1,409 @@
+{
+  "name": "Portfolio demo - Sample pickup scheduling",
+  "nodes": [
+    {
+      "id": "a3b8d802-7a65-42e9-8cf4-c645d3b2b01a",
+      "name": "Pickup request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "demo-sample-pickup",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "2da63d45-2e51-4cb7-bacf-ce5191d704fc",
+      "name": "Prepare log table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "demo_pickup_requests",
+        "columns": {
+          "column": [
+            {
+              "name": "request_ref",
+              "type": "string"
+            },
+            {
+              "name": "clinic_id",
+              "type": "string"
+            },
+            {
+              "name": "clinic_name",
+              "type": "string"
+            },
+            {
+              "name": "sample_type",
+              "type": "string"
+            },
+            {
+              "name": "sample_count",
+              "type": "number"
+            },
+            {
+              "name": "preferred_date",
+              "type": "string"
+            },
+            {
+              "name": "pickup_date",
+              "type": "string"
+            },
+            {
+              "name": "pickup_window",
+              "type": "string"
+            },
+            {
+              "name": "route",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            },
+            {
+              "name": "notes",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      }
+    },
+    {
+      "id": "38382d24-e2c8-40f9-95a3-b27762cdc0b4",
+      "name": "Read booked pickups",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "demo_pickup_requests"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "scheduled"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1cb3cf98-16c9-4de1-83a1-313f991a3580",
+      "name": "Validate and schedule",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// All clinics and rules below are fictional demo data.\nconst CLINICS = {\n  'BF-101': { name: 'Maple Grove Veterinary', route: 'North', active: true },\n  'BF-102': { name: 'Riverbend Animal Clinic', route: 'South', active: true },\n  'BF-103': { name: 'Cedar Hill Pet Hospital', route: 'North', active: true },\n  'BF-104': { name: 'Harbor Paws Clinic', route: 'South', active: false }\n};\nconst SAMPLE_TYPES = ['blood', 'urine', 'feces', 'tissue'];\nconst WINDOWS = { morning: '08:00-12:00', afternoon: '13:00-17:00' };\nconst CAPACITY = 2;          // pickups per route, per date and window\nconst SAME_DAY_CUTOFF = 10;  // same-day requests: before 10:00, afternoon only\nconst MAX_DAYS_AHEAD = 14;\n\nconst body = $('Pickup request').first().json.body || {};\nconst text = (v) => (typeof v === 'string' ? v.trim() : '');\n\nconst clinicId = text(body.clinic_id).toUpperCase();\nconst sampleType = text(body.sample_type).toLowerCase();\nconst count = Number(body.sample_count);\nconst date = text(body.preferred_date);\nconst preferred = text(body.preferred_window).toLowerCase();\nconst urgent = body.urgent === true || body.urgent === 'true';\n\nconst clinic = Object.prototype.hasOwnProperty.call(CLINICS, clinicId) ? CLINICS[clinicId] : null;\nconst today = $now.toFormat('yyyy-MM-dd');\nconst reasons = [];\n\nif (!clinic) reasons.push('Unknown clinic ID');\nelse if (!clinic.active) reasons.push('Clinic account is on hold');\nif (!SAMPLE_TYPES.includes(sampleType)) reasons.push('Sample type needs confirmation');\nif (!Number.isInteger(count) || count < 1 || count > 50) reasons.push('Sample count must be a whole number from 1 to 50');\nif (!Object.prototype.hasOwnProperty.call(WINDOWS, preferred)) reasons.push('Window must be morning or afternoon');\nif (urgent) reasons.push('Marked as urgent');\n\nconst parsed = new Date(date + 'T00:00:00Z');\nconst realDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) && !isNaN(parsed) && parsed.toISOString().slice(0, 10) === date;\nif (!realDate) {\n  reasons.push('Date is missing or invalid (use YYYY-MM-DD)');\n} else {\n  const daysAhead = Math.round((parsed - new Date(today + 'T00:00:00Z')) / 86400000);\n  const weekday = parsed.getUTCDay();\n  if (daysAhead < 0) reasons.push('Date is in the past');\n  else if (daysAhead > MAX_DAYS_AHEAD) reasons.push('Date is more than ' + MAX_DAYS_AHEAD + ' days ahead');\n  else if (weekday === 0 || weekday === 6) reasons.push('No routes on weekends');\n  else if (daysAhead === 0 && ($now.hour >= SAME_DAY_CUTOFF || preferred === 'morning')) reasons.push('Past the same-day cutoff');\n}\n\nconst booked = $input.all().map((i) => i.json).filter((r) => r.status === 'scheduled');\nlet slot = '';\nlet note = '';\n\nif (reasons.length === 0) {\n  const sameRequest = booked.some((r) => r.clinic_id === clinicId && r.pickup_date === date && r.sample_type === sampleType);\n  if (sameRequest) {\n    reasons.push('Possible duplicate of an existing booking');\n  } else {\n    const other = preferred === 'morning' ? 'afternoon' : 'morning';\n    const options = date === today ? [preferred] : [preferred, other];\n    const load = (w) => booked.filter((r) => r.route === clinic.route && r.pickup_date === date && r.pickup_window === WINDOWS[w]).length;\n    const free = options.find((w) => load(w) < CAPACITY);\n    if (!free) reasons.push('No capacity left on that date');\n    else {\n      slot = WINDOWS[free];\n      if (free !== preferred) note = 'Preferred window was full, moved to ' + free;\n    }\n  }\n}\n\nconst ok = reasons.length === 0;\nreturn [{ json: {\n  request_ref: 'PU-' + $execution.id,\n  clinic_id: clinicId,\n  clinic_name: clinic ? clinic.name : '',\n  sample_type: sampleType,\n  sample_count: Number.isFinite(count) ? count : 0,\n  preferred_date: date,\n  pickup_date: ok ? date : '',\n  pickup_window: slot,\n  route: clinic ? clinic.route : '',\n  status: ok ? 'scheduled' : 'needs_review',\n  reason: ok ? note : reasons.join('; '),\n  notes: text(body.notes).slice(0, 300)\n} }];\n"
+      }
+    },
+    {
+      "id": "0bada3e5-5b4f-4b4a-9456-633c18ca176b",
+      "name": "Can it be booked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-scheduled",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "scheduled",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "bb196a7d-aa94-46ac-805a-6c5510ea1e69",
+      "name": "Record booking",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        180
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "demo_pickup_requests"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ec3b233d-171e-42e4-9ed2-5a0907465558",
+      "name": "Confirm the pickup",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1440,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reference: $json.request_ref, status: $json.status, pickup_date: $json.pickup_date, pickup_window: $json.pickup_window, route: $json.route, note: $json.reason }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      }
+    },
+    {
+      "id": "9f4cbd44-af63-427a-9997-aa58f955ace7",
+      "name": "Add to staff review queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "demo_pickup_requests"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "36607ddb-0c7c-4093-9c44-be4bb2fa67b8",
+      "name": "Reply: a person will follow up",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ reference: $json.request_ref, status: $json.status, reason: $json.reason, message: \"A team member will follow up on this request.\" }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "b49772c7-7a99-4adc-9e1f-88122f64576d",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -32,
+        208
+      ],
+      "parameters": {
+        "content": "## 1. Request arrives\nA clinic system sends a pickup request. All data is fictional.",
+        "color": 7,
+        "width": 640,
+        "height": 224
+      }
+    },
+    {
+      "id": "e8c222b4-8b1a-4d22-a671-9d175eac73ff",
+      "name": "Note 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        688,
+        208
+      ],
+      "parameters": {
+        "content": "## 2. Rules decide\nFields, clinic, date, cutoff, duplicates and route capacity.",
+        "color": 5,
+        "width": 400,
+        "height": 224
+      }
+    },
+    {
+      "id": "54389c11-b83b-4ca0-9197-d7b3c2bb8b06",
+      "name": "Note 3a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1168,
+        80
+      ],
+      "parameters": {
+        "content": "## 3a. Booked\nSaved and confirmed.",
+        "color": 4,
+        "width": 400,
+        "height": 224
+      }
+    },
+    {
+      "id": "8fe290f6-0880-4117-9df0-23c6580e2643",
+      "name": "Note 3b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1168,
+        320
+      ],
+      "parameters": {
+        "content": "## 3b. Needs a person\nSaved with the reason. Nothing is guessed.",
+        "color": 3,
+        "width": 400,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "Pickup request": {
+      "main": [
+        [
+          {
+            "node": "Prepare log table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare log table": {
+      "main": [
+        [
+          {
+            "node": "Read booked pickups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read booked pickups": {
+      "main": [
+        [
+          {
+            "node": "Validate and schedule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and schedule": {
+      "main": [
+        [
+          {
+            "node": "Can it be booked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can it be booked?": {
+      "main": [
+        [
+          {
+            "node": "Record booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add to staff review queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record booking": {
+      "main": [
+        [
+          {
+            "node": "Confirm the pickup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to staff review queue": {
+      "main": [
+        [
+          {
+            "node": "Reply: a person will follow up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York"
+  },
+  "pinData": {}
+}

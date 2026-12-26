@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sample pickup scheduling: live demo</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #2563eb; --ok: #15803d; --person: #b45309; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.45 system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 1.25rem 1rem 2rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .3rem; }
+  h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
+  h3 { font-size: .9rem; margin: .9rem 0 .35rem; }
+  p { margin: .2rem 0 .5rem; }
+  button, input, select { font: inherit; border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit; }
+  option { color: CanvasText; background: Canvas; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0 1rem; }
+  .groups button { display: block; width: 100%; text-align: left; padding: .45rem .7rem; margin-bottom: .4rem; font-size: .92rem; }
+  button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  summary { cursor: pointer; margin-top: .5rem; }
+  form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem; margin-top: .6rem; align-items: end; }
+  label { display: grid; gap: .2rem; font-size: .85rem; font-weight: 600; }
+  label.check { display: flex; gap: .4rem; align-items: center; padding: .45rem 0; }
+  form input:not([type="checkbox"]), form select { width: 100%; padding: .4rem .6rem; font-weight: 400; }
+  form button { background: var(--accent); border-color: var(--accent); color: #fff; padding: .45rem 1rem; }
+  .scheduled { --tone: var(--ok); } .needs_review { --tone: var(--person); }
+  #result > div { border: 2px solid var(--tone); border-radius: .75rem; padding: .9rem 1rem; }
+  .verdict { color: var(--tone); font-size: 1.3rem; font-weight: 700; margin: 0 0 .5rem; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: .15rem .9rem; margin: .5rem 0 0; font-size: .92rem; }
+  dt { font-weight: 600; } dd { margin: 0; }
+  ul { margin: .3rem 0; padding-left: 1.2rem; font-size: .9rem; }
+  small, .muted { opacity: .75; }
+  img { max-width: 100%; height: auto; border-radius: .75rem; border: 1px solid var(--line); }
+  footer { margin-top: 1.5rem; font-size: .85rem; opacity: .75; border-top: 1px solid var(--line); padding-top: .6rem; }
+</style>
+</head>
+<body>
+<h1>Which pickup requests can be booked automatically?</h1>
+<p>Veterinary clinics ask a lab to collect samples. Clear requests get a slot on a courier route; everything else goes to a person. The clinics, routes and rules are fictional.</p>
+<p id="status" role="status">Loading the rules.</p>
+
+<h2>1. Click a pickup request</h2>
+<p><small>Each example starts with the same two bookings. Requests you build yourself are added to what is on screen.</small></p>
+<div class="groups">
+  <section><h3>Clear requests: expect a booking</h3><div id="scheduled"></div></section>
+  <section><h3>Problems: expect a person</h3><div id="needs_review"></div></section>
+</div>
+<details>
+  <summary>Or build your own request</summary>
+  <form id="form">
+    <label>Clinic
+      <select name="clinic_id">
+        <option value="BF-101">Maple Grove Veterinary (North)</option>
+        <option value="BF-102" selected>Riverbend Animal Clinic (South)</option>
+        <option value="BF-103">Cedar Hill Pet Hospital (North)</option>
+        <option value="BF-104">Harbor Paws Clinic (on hold)</option>
+        <option value="BF-999">Unregistered clinic</option>
+      </select>
+    </label>
+    <label>Sample type
+      <select name="sample_type">
+        <option>blood</option><option>urine</option><option>feces</option><option>tissue</option><option>saliva</option>
+      </select>
+    </label>
+    <label>Number of samples <input name="sample_count" type="number" value="2"></label>
+    <label>Date <input name="preferred_date" type="date"></label>
+    <label>Window
+      <select name="preferred_window"><option>morning</option><option>afternoon</option></select>
+    </label>
+    <label class="check"><input name="urgent" type="checkbox"> Urgent</label>
+    <button id="send" disabled>Send request</button>
+  </form>
+</details>
+
+<h2>2. See what happens</h2>
+<section id="result" aria-live="polite"><p class="muted">Nothing sent yet.</p></section>
+
+<h2>Booked pickups</h2>
+<ul id="booked"></ul>
+<h2>Waiting for a person</h2>
+<ul id="queue"></ul>
+<p><button type="button" id="reset" disabled>Start over</button></p>
+
+<h2>The real workflow runs in n8n</h2>
+<p><img src="docs/workflow.png" width="1200" height="900" alt="The n8n workflow: a request arrives, rules decide, then it is booked or handed to a person"></p>
+
+<footer>This page is a simulation: it runs the rules code of the n8n workflow in your browser, with no AI and no server. It does not call n8n, and nothing you enter is sent or saved. In n8n, requests arrive by webhook and are stored in a table.</footer>
+
+<script>
+const $id = (id) => document.getElementById(id);
+const CLINICS = {
+  "BF-101": "Maple Grove Veterinary", "BF-102": "Riverbend Animal Clinic",
+  "BF-103": "Cedar Hill Pet Hospital", "BF-104": "Harbor Paws Clinic",
+};
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+// The workflow uses New York time for "today" and for the same-day cutoff.
+function clock() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map((part) => [part.type, part.value]));
+  const today = `${parts.year}-${parts.month}-${parts.day}`;
+  return { hour: Number(parts.hour), toFormat: () => today };
+}
+
+function dayAfter(date) {
+  const next = new Date(`${date}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+}
+const weekday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+function nextDate(from, wanted) {
+  let date = dayAfter(from);
+  while (!wanted(weekday(date))) date = dayAfter(date);
+  return date;
+}
+const isWorkday = (day) => day > 0 && day < 6;
+const readable = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US",
+  { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+
+function examples() {
+  const today = clock().toFormat();
+  const first = nextDate(today, isWorkday);
+  const second = nextDate(first, isWorkday);
+  const saturday = nextDate(today, (day) => day === 6);
+  const request = (clinic_id, sample_type, preferred_date, extra = {}) =>
+    ({ clinic_id, sample_type, sample_count: 2, preferred_date, preferred_window: "morning", urgent: false, ...extra });
+  return {
+    seed: [request("BF-101", "blood", first), request("BF-103", "urine", first)],
+    scheduled: [
+      ["South route, blood, morning", request("BF-102", "blood", first)],
+      ["North route, but the morning is full", request("BF-103", "feces", first)],
+      ["Tissue samples, another day, afternoon", request("BF-101", "tissue", second, { preferred_window: "afternoon" })],
+    ],
+    needs_review: [
+      ["Urgent request", request("BF-102", "tissue", first, { urgent: true })],
+      ["Same pickup asked for twice", request("BF-101", "blood", first)],
+      ["Clinic that is not registered", request("BF-999", "blood", first)],
+      ["Clinic account on hold", request("BF-104", "urine", first)],
+      ["Pickup on a Saturday", request("BF-102", "urine", saturday)],
+      ["Sample type not on the list", request("BF-101", "saliva", second)],
+    ],
+  };
+}
+
+async function start() {
+  const response = await fetch("workflow/sample-pickup.json");
+  if (!response.ok) throw new Error(`workflow: ${response.status}`);
+  const workflow = await response.json();
+  const code = workflow.nodes.find((node) => node.name === "Validate and schedule").parameters.jsCode;
+  return new Function("$", "$input", "$now", "$execution", code);
+}
+
+start().then((rules) => {
+  let booked, waiting, count;
+
+  function decide(body) {
+    const result = rules(
+      () => ({ first: () => ({ json: { body } }) }),
+      { all: () => (booked.length ? booked : [{}]).map((json) => ({ json })) },
+      clock(),
+      { id: ++count },
+    )[0].json;
+    (result.status === "scheduled" ? booked : waiting).push(result);
+    return result;
+  }
+
+  const who = (row) => `${CLINICS[row.clinic_id] || row.clinic_id}, ${row.sample_type}`;
+
+  function list(id, rows, describe) {
+    const items = rows.map((row) => el("li", describe(row)));
+    $id(id).replaceChildren(...(items.length ? items : [el("li", "Nothing here yet.", "muted")]));
+  }
+
+  function lists() {
+    list("booked", booked, (row) => `${who(row)}: ${readable(row.pickup_date)}, ${row.pickup_window}, ${row.route} route`);
+    list("queue", waiting, (row) => `${who(row)}: ${row.reason}`);
+  }
+
+  function show(body, button) {
+    for (const other of document.querySelectorAll(".groups button")) {
+      other.setAttribute("aria-pressed", String(other === button));
+    }
+    const result = decide({ ...body });
+    const ok = result.status === "scheduled";
+    const facts = el("dl");
+    for (const [name, value] of [
+      ["Reference", result.request_ref],
+      ["Request", `${who(result)} (${body.sample_count}), ${body.preferred_date ? readable(body.preferred_date) : "no date"}, ${body.preferred_window}`],
+      ...(ok
+        ? [["Pickup", `${readable(result.pickup_date)}, ${result.pickup_window}`], ["Route", result.route],
+           ...(result.reason ? [["Note", result.reason]] : [])]
+        : [["Why", result.reason]]),
+    ]) facts.append(el("dt", name), el("dd", value));
+    const card = el("div", "", result.status);
+    card.append(el("p", ok ? "\u2713 Pickup booked" : "\u2192 Sent to a person", "verdict"), facts);
+    $id("result").replaceChildren(card);
+    lists();
+    $id("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // Back to the starting point: two North route mornings already booked.
+  function restore() {
+    booked = [];
+    waiting = [];
+    count = 0;
+    examples().seed.forEach(decide);
+  }
+
+  function reset() {
+    restore();
+    const sample = examples();
+    for (const group of ["scheduled", "needs_review"]) {
+      $id(group).replaceChildren(...sample[group].map(([label, body]) => {
+        const button = el("button", label);
+        button.type = "button";
+        // Each example starts fresh, so the order of clicks does not change its result.
+        button.addEventListener("click", () => { restore(); show(body, button); });
+        return button;
+      }));
+    }
+    $id("form").elements.preferred_date.value = sample.seed[0].preferred_date;
+    $id("result").replaceChildren(el("p", "Nothing sent yet. Two North route mornings are already taken.", "muted"));
+    lists();
+  }
+
+  $id("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const fields = event.target.elements;
+    show({
+      clinic_id: fields.clinic_id.value,
+      sample_type: fields.sample_type.value,
+      sample_count: Number(fields.sample_count.value),
+      preferred_date: fields.preferred_date.value,
+      preferred_window: fields.preferred_window.value,
+      urgent: fields.urgent.checked,
+    }, null);
+  });
+  $id("reset").addEventListener("click", reset);
+  reset();
+  for (const id of ["send", "reset"]) $id(id).disabled = false;
+  $id("status").hidden = true;
+}).catch((error) => {
+  console.error(error);
+  $id("status").textContent = "The demo could not load. Check your connection and reload.";
+});
+</script>
+</body>
+</html>
